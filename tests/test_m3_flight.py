@@ -3,6 +3,7 @@
 import asyncio
 import json
 from dataclasses import asdict
+from types import SimpleNamespace
 
 import pytest
 from google import genai
@@ -18,6 +19,7 @@ from travel_agent.core.models import FaaClosure
 from travel_agent.guardrails.callbacks import assert_guarded
 from travel_agent.schemas import AgentResult, Claim
 from travel_agent.tools import live, replay
+from travel_agent.tools.reference import search_airport_route_reference
 from travel_agent.verification.checks import verify_claims
 
 GOAL = {
@@ -76,6 +78,83 @@ def run_case(calls, claims, *, task="Assess the JFK to SFO flight.", unavailable
     verdicts = verify_claims(output["claims"], store)["verdicts"]
     assert [v["status"] for v in verdicts] == ["supported"] * len(claims), verdicts
     return visible, responses
+
+
+def test_reference_search_returns_directional_samples_and_limits_results():
+    def ids(query):
+        result = search_airport_route_reference(query)
+        assert result["ok"] and result["source"] == "airport_route_reference"
+        return [item["id"] for item in result["evidence"]]
+
+    assert ids("Kennedy") == ["ref:airport:JFK"]
+    assert ids("ewr time zone") == ["ref:airport:EWR"]
+    assert ids("New York")[:2] == ["ref:airport:JFK", "ref:airport:LGA"]
+    assert ids("SFO JFK delays 2025-09") == ["ref:bts:SFO-JFK-2025-09"]
+    assert ids("JFK → SFO historical delays") == [
+        "ref:bts:JFK-SFO-2026-04", "ref:bts:JFK-SFO-2026-03", "ref:bts:JFK-SFO-2026-02",
+    ]
+    for query in ("", "xylophone", "LGA -> SFO", "JFK -> SFO 2030-09", "JFK -> SFO xylophone"):
+        assert ids(query) == []
+
+
+@pytest.mark.parametrize(("query", "goal"), [
+    ("historical delays", None),
+    ("JFK historical delays", {"origin_airport": "JFK"}),
+    ("EWR historical delays", GOAL),
+    ("historical delays from SFO", GOAL),
+    ("historical delays from JAN", GOAL),
+    ("historical delays to JFK", GOAL),
+    ("SFO -> historical delays", GOAL),
+])
+def test_unresolved_reference_route_requests_both_endpoints(query, goal):
+    ctx = SimpleNamespace(state={"trip_goal": goal}) if goal else None
+    result = search_airport_route_reference(query, tool_context=ctx)
+    assert not result["ok"] and result["evidence"] == []
+    assert "requires both an origin and a destination" in result["error"]
+
+
+def test_reference_tool_uses_itinerary_unless_query_specifies_direction():
+    queries = ["historical delays", "JFK historical delays", "historical delays to SFO",
+               "JFK to SFO 2025-09", "from SFO to JFK 2025-09", "EWR -> SFO 2025-09",
+               "historical delays to JFK from SFO 2025-09"]
+    _, responses = run_case(
+        [("search_airport_route_reference", {"query": query}) for query in queries], [],
+    )
+    for response, route in zip(responses, ["JFK-SFO"] * 4 + ["SFO-JFK", "EWR-SFO", "SFO-JFK"]):
+        assert response["ok"] and {e["subject"] for e in response["evidence"]} == {route}
+    assert [r["evidence"][0]["id"] for r in responses[3:]] == [
+        "ref:bts:JFK-SFO-2025-09", "ref:bts:SFO-JFK-2025-09", "ref:bts:EWR-SFO-2025-09",
+        "ref:bts:SFO-JFK-2025-09",
+    ]
+
+
+def test_agent_cites_airport_and_route_references_and_reports_missing_sample():
+    airport_ids = [f"ref:airport:{code}" for code in ("JFK", "EWR", "LGA", "SFO")]
+    routes = ["ref:bts:JFK-SFO-2025-09", "ref:bts:EWR-SFO-2025-09"]
+    queries = ["JFK", "Newark Liberty", "LaGuardia", "SFO time zone",
+               "JFK to SFO delays 2025-09", "EWR-SFO September 2025", "LGA -> SFO 2025-09"]
+    claims = [
+        Claim("JFK, EWR and LGA use America/New_York.", airport_ids[:3], "high"),
+        Claim("SFO uses America/Los_Angeles.", airport_ids[3:], "high"),
+        Claim("In September 2025, 11.9% of 579 JFK-SFO departures were delayed at least 15 minutes.",
+              routes[:1], "high"),
+        Claim("In September 2025, 24.9% of 357 EWR-SFO departures were delayed at least 15 minutes.",
+              routes[1:], "high"),
+    ]
+    visible, responses = run_case(
+        [("search_airport_route_reference", {"query": q}) for q in queries], claims,
+        task="Compare airport and historical route references for JFK, EWR and LGA to SFO.",
+        unavailable=["No local BTS sample for LGA-SFO in September 2025."],
+    )
+    assert set(visible) == set(airport_ids + routes)
+    for eid in airport_ids:
+        assert visible[eid]["data"]["dataset"] == "OurAirports"
+        assert visible[eid]["data"]["source_file"].endswith("/airports.csv")
+    for eid, sample in zip(routes, [579, 357]):
+        data = visible[eid]["data"]
+        assert (data["dataset"], data["basis"], data["flights"]) == ("BTS", "2025-09", sample)
+        assert data["source_file"].endswith("/bts_routes.json") and data["temporal_scope"] == "historical"
+    assert responses[-1]["ok"] and responses[-1]["evidence"] == []
 
 
 def test_sfo_same_day_faa_and_september_bts_reach_model():
