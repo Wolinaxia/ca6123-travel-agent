@@ -16,6 +16,7 @@ from travel_agent.agents.perceive import filter_tool_result
 from travel_agent.agents.specialists import guarded_callbacks, parse_agent_result
 from travel_agent.schemas import ToolResult
 from travel_agent.tools import live
+from travel_agent.tools.reference import search_airport_route_reference
 
 
 _NYC_DEPARTURES = {"JFK", "EWR", "LGA"}
@@ -91,6 +92,11 @@ def _instruction(ctx: ReadonlyContext) -> str:
         "record and each directional route's own BTS record. Distinguish annual from monthly "
         "samples. Report any missing BTS route and month explicitly under unavailable; "
         "do not assign it a zero rate, assume no flights or rank it using another route's data. "
+        "Use search_airport_route_reference on demand for airport identity, time zones, or a "
+        "dated route reference. Search each direction separately (for example, JFK to SFO "
+        "2025-09). Cite the returned reference ID and identify the dataset; include the sample "
+        "month and size for BTS. If nothing matches, disclose the reference gap. Reference "
+        "and historical records cannot establish current delays or the absence of delays. "
         "Return AgentResult JSON with agent=flight_airport, claims, and boolean needs_human. "
         "Each claim is a JSON object with exactly these keys: \"text\", \"evidence_ids\" (a list of "
         "evidence ids copied exactly from the tool results), \"confidence\" (\"low\", \"medium\" or "
@@ -133,7 +139,8 @@ def build_flight_airport_agent(
         name="flight_airport",
         model=model,
         instruction=_instruction,
-        tools=[get_airport_delays, get_aviation_weather, get_route_ontime_history],
+        tools=[get_airport_delays, get_aviation_weather, get_route_ontime_history,
+               search_airport_route_reference],
         output_key="result_flight_airport",
         after_agent_callback=_include_coverage_gaps,
         **guarded_callbacks(),
