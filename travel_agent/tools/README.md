@@ -17,6 +17,7 @@ empty evidence, so agents cannot mistake an outage for real data.
 | `get_weather_forecast(place)` | NWS point forecast | Planning within the next ~7 days |
 | `get_extended_forecast(place)` | Open-Meteo | Planning 8–16 days out (days 8–16 only) |
 | `get_route_ontime_history(origin, dest, month)` | BTS reference | Historical base rate for a route/month (history, not a forecast) |
+| `search_airport_route_reference(query)` | Bundled OurAirports profiles and BTS monthly route samples | Returns up to three local references. Airport keywords can be searched independently. For BTS, an explicit route takes precedence. A partial query uses the current trip only when its direction is unambiguous. Otherwise the tool requests both endpoints. |
 | `get_rail_options(origin, destination)` | Amtrak offline schedule | Comparing rail against flying |
 | `get_drive_route(origin, destination)` | OSRM | Comparing driving distance/duration |
 | `search_travel_news(query)` | Google News RSS / GDELT | Context only: news text is untrusted (`data.untrusted=True`) |
@@ -55,7 +56,7 @@ evidence item produced in replay carries `data.replay=True` and
 | `get_faa_airport_status` | Yes — FAA NAS XML is captured in `sfo_gdp_20260923` and `nyc_dc_20260924_0716Z` |
 | `get_aviation_weather` | Partially — TAF/METAR captured in `sfo_gdp_20260923`; other tools below usually miss |
 | `resolve_place` (city → network geocode) | No — only IATA codes and known/offline cities avoid a call |
-| `find_nearby_airports`, `get_route_ontime_history`, `get_rail_options` | Offline reference only, no snapshots needed |
+| `find_nearby_airports`, `get_route_ontime_history`, `search_airport_route_reference`, `get_rail_options` | Offline reference only, no snapshots needed |
 | `get_weather_alerts`, `get_weather_forecast` | Miss unless that point was captured; tools return `ok=False` with `replay snapshot miss` |
 | `get_extended_forecast` | Miss — Open-Meteo forecast not captured |
 | `get_drive_route`, `search_travel_news` | Drive is captured only in `nyc_dc_20260924_0716Z`; news only in that scenario |
