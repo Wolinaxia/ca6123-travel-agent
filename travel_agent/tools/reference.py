@@ -24,15 +24,26 @@ _ROUTE_WORDS = set("bts route routes historical history flights sample on time p
                    "cancelled rate rates".split())
 _MONTHS = {name.casefold() for name in (*calendar.month_name, *calendar.month_abbr) if name}
 _NEED_ENDPOINTS = "BTS route history requires both an origin and a destination (e.g. JFK to SFO)."
+_DATE_HINT = "Unsupported BTS date. Use YYYY-MM (e.g. 2025-09)."
+_RELATIVE_DATE = re.compile(r"\b(?:last|previous|next|this|past|ago|today|tomorrow|yesterday|year to date)\b", re.I)
 
 
 def _words(text: str) -> set[str]:
     return set(re.findall(r"[^\W_]+", text.casefold())) - _STOP
 
 
+def _validate_route_date(query: str) -> None:
+    """Reject relative dates and malformed numeric periods before treating them as keywords."""
+    if _RELATIVE_DATE.search(query):
+        raise ValueError(_DATE_HINT)
+    for period in re.findall(r"\b\d+(?:[-/]\d+)+\b", query):
+        if not re.fullmatch(r"\d{4}-(?:0[1-9]|1[0-2])", period):
+            raise ValueError(_DATE_HINT)
+
+
 def _airport_hits(terms: set[str], fetched: str) -> list[Evidence]:
     matches = []
-    rows = airports._load()
+    rows = airports.all_airports()
     if not rows:
         raise ValueError("The local OurAirports table is unavailable.")
     for row in rows:
@@ -57,33 +68,31 @@ def _airport_hits(terms: set[str], fetched: str) -> list[Evidence]:
 
 def _route_hits(terms: set[str], route: tuple[str, str], fetched: str) -> list[Evidence]:
     # Filter keys before formatting evidence. Each row is exactly one direction and month.
-    records = bts._load("bts_routes.json")
-    if not records:
-        raise ValueError("The local BTS route table is unavailable.")
+    origin, destination = route
+    subject = f"{origin}-{destination}"
+    keywords = terms - _ROUTE_WORDS - {origin.casefold(), destination.casefold()}
+    unknown = sorted(word for word in keywords - _MONTHS
+                     if not re.fullmatch(r"[0-9]{4}|0[1-9]|1[0-2]", word))
+    if unknown:
+        raise ValueError(f"Unsupported BTS keyword: {', '.join(unknown)}.")
+    records = bts.monthly_route_samples(origin, destination)
     matches = []
-    prefix = f"{route[0]}-{route[1]}-"
-    keywords = terms - _ROUTE_WORDS
-    for key in records:
-        if not key.startswith(prefix):
-            continue
-        origin, destination, year, month = key.split("-")
+    for period in records:
+        year, month = period.split("-")
         month_name = calendar.month_name[int(month)].casefold()
-        fields = {origin.casefold(), destination.casefold(), year, month, month_name, month_name[:3]}
+        fields = {year, month, month_name, month_name[:3]}
         if keywords <= fields:
-            matches.append((-int(year + month), key))
+            matches.append(period)
     hits = []
-    for _, key in nsmallest(3, matches):
-        origin, destination, year, month = key.split("-")
-        subject = f"{origin}-{destination}"
-        period = f"{year}-{month}"
-        row = records[key]
+    for period in sorted(matches, reverse=True)[:3]:
+        row = records[period]
         stats = ", ".join(f"{row[field]:.1%} {label}" for field, label in (
             ("dep_del15", "departures delayed at least 15 minutes"),
             ("arr_del15", "arrivals delayed at least 15 minutes"),
             ("cancel_rate", "cancelled"),
         ) if row.get(field) is not None)
         hits.append(Evidence(
-            id=f"ref:bts:{key}", source=SOURCE, subject=subject, fetched_at=fetched,
+            id=f"ref:bts:{subject}-{period}", source=SOURCE, subject=subject, fetched_at=fetched,
             observation=f"{subject} historical BTS sample ({period}, {row['flights']} flights): {stats}.",
             data={"dataset": "BTS", "source_file": "travel_agent/data/processed/bts_routes.json",
                   "temporal_scope": "historical", "origin": origin, "destination": destination,
@@ -116,9 +125,10 @@ def _itinerary_route(query: str, terms: set[str], goal: dict) -> tuple[str, str]
 
 
 def search_airport_route_reference(query: str, tool_context: ToolContext | None = None) -> dict:
-    """Search local reference data by IATA, airport name/city, or directional route and keywords.
+    """Look up an airport profile or an exact BTS year-month missing from get_route_ontime_history.
 
-    Examples: 'EWR timezone', 'Kennedy', 'JFK to SFO delays 2025-09'.
+    For routine itinerary statistics, use get_route_ontime_history first. If both tools returned
+    the same monthly sample, cite only its existing bts: ID. Examples: 'EWR timezone', 'JFK to SFO 2022-12'.
     Returns up to three cited airport profiles or monthly BTS samples (newest matching month first).
     Incomplete BTS queries may use the current trip's direction. If it is ambiguous,
     the tool requests both endpoints. A successful empty result means no matching local record.
@@ -136,12 +146,17 @@ def search_airport_route_reference(query: str, tool_context: ToolContext | None 
         terms = _words(query)
         hits = []
         if match:
-            origin, destination = match.groups()
+            origin, destination = (code.upper() for code in match.groups())
+            for code in (origin, destination):
+                if airports.get(code) is None:
+                    raise ValueError(f"Unknown airport code {code}. Use a known IATA code for each endpoint.")
+            _validate_route_date(query)
             hits = _route_hits(_words(query[:match.start()] + " " + query[match.end():]) - {"from", "to"},
-                               (origin.upper(), destination.upper()), fetched)
+                               (origin, destination), fetched)
         elif terms:
             hits = _airport_hits(terms, fetched)
             if not hits and terms & _ROUTE_WORDS:
+                _validate_route_date(query)
                 goal = tool_context.state.get("trip_goal") if tool_context is not None else None
                 route = _itinerary_route(query, terms, goal or {})
                 hits = _route_hits(terms - {"from", "to"}, route, fetched)

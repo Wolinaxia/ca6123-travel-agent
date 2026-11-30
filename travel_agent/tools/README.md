@@ -16,8 +16,8 @@ empty evidence, so agents cannot mistake an outage for real data.
 | `get_weather_alerts(place)` | NWS alerts | Safety/travel warnings near an endpoint |
 | `get_weather_forecast(place)` | NWS point forecast | Planning within the next ~7 days |
 | `get_extended_forecast(place)` | Open-Meteo | Planning 8–16 days out (days 8–16 only) |
-| `get_route_ontime_history(origin, dest, month)` | BTS reference | Historical base rate for a route/month (history, not a forecast) |
-| `search_airport_route_reference(query)` | Bundled OurAirports profiles and BTS monthly route samples | Returns up to three local references. Airport keywords can be searched independently. For BTS, an explicit route takes precedence. A partial query uses the current trip only when its direction is unambiguous. Otherwise the tool requests both endpoints. |
+| `get_route_ontime_history(origin, dest, month)` | BTS reference | First choice for routine itinerary statistics. Check the returned sample period or annual basis. Cite its existing `bts:` ID when both tools return the same monthly sample. |
+| `search_airport_route_reference(query)` | Bundled OurAirports profiles and BTS monthly route samples | Use for airport profiles or a requested YYYY-MM outside the primary tool's coverage. Returns up to three references. An explicit route takes precedence; a partial query requires an unambiguous itinerary. Invalid airport codes and unsupported relative dates return an error. A valid route and month with no sample return success with empty evidence. |
 | `get_rail_options(origin, destination)` | Amtrak offline schedule | Comparing rail against flying |
 | `get_drive_route(origin, destination)` | OSRM | Comparing driving distance/duration |
 | `search_travel_news(query)` | Google News RSS / GDELT | Context only: news text is untrusted (`data.untrusted=True`) |
