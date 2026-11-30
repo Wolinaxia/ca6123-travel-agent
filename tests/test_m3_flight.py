@@ -45,7 +45,7 @@ def offline_scenario(monkeypatch):
         replay.use_demo_scenario(None)
 
 
-def run_case(calls, claims, *, task="Assess the JFK to SFO flight.", unavailable=()):
+def run_case(calls, claims, *, task="Assess the JFK to SFO flight.", unavailable=(), expected_reply=None):
     reply = asdict(AgentResult(agent="flight_airport", claims=claims))
     if unavailable:
         reply["unavailable"] = list(unavailable)
@@ -74,7 +74,7 @@ def run_case(calls, claims, *, task="Assess the JFK to SFO flight.", unavailable
     store = state["evidence_store"]
     assert {k: r["evidence"] for k, r in store.items() if r["tool_ok"]} == visible
     output = json.loads(state["result_flight_airport"])
-    assert output == reply
+    assert output == (reply if expected_reply is None else expected_reply)
     verdicts = verify_claims(output["claims"], store)["verdicts"]
     assert [v["status"] for v in verdicts] == ["supported"] * len(claims), verdicts
     return visible, responses
@@ -93,7 +93,7 @@ def test_reference_search_returns_directional_samples_and_limits_results():
     assert ids("JFK → SFO historical delays") == [
         "ref:bts:JFK-SFO-2026-04", "ref:bts:JFK-SFO-2026-03", "ref:bts:JFK-SFO-2026-02",
     ]
-    for query in ("", "xylophone", "LGA -> SFO", "JFK -> SFO 2030-09", "JFK -> SFO xylophone"):
+    for query in ("", "xylophone", "LGA -> SFO", "JFK -> SFO 2030-09"):
         assert ids(query) == []
 
 
@@ -126,6 +126,52 @@ def test_reference_tool_uses_itinerary_unless_query_specifies_direction():
         "ref:bts:JFK-SFO-2025-09", "ref:bts:SFO-JFK-2025-09", "ref:bts:EWR-SFO-2025-09",
         "ref:bts:SFO-JFK-2025-09",
     ]
+
+
+@pytest.mark.parametrize(("query", "reason"), [
+    ("delays due to fog", "Unknown airport code"),
+    ("how to get SFO", "Unknown airport code"),
+    ("XYZ to SFO 2025-09", "Unknown airport code XYZ"),
+    ("SFO to XYZ 2025-09", "Unknown airport code XYZ"),
+    ("JFK to SFO last year", "Use YYYY-MM"),
+    ("JFK to SFO 2025-13", "Use YYYY-MM"),
+    ("JFK to SFO 2025-09 fog", "Unsupported BTS keyword: fog"),
+    ("JFK -> SFO xylophone", "Unsupported BTS keyword: xylophone"),
+    ("LGA to SFO 2025-09 fog", "Unsupported BTS keyword: fog"),
+])
+def test_invalid_reference_query_reports_a_reason(query, reason):
+    for ctx in (None, SimpleNamespace(state={"trip_goal": GOAL})):
+        result = search_airport_route_reference(query, tool_context=ctx)
+        assert not result["ok"] and result["evidence"] == []
+        assert reason in result["error"]
+
+
+@pytest.mark.parametrize(("query", "expected_ids"), [
+    ("JFK to SFO 2025-09", ["ref:bts:JFK-SFO-2025-09"]),
+    ("LGA to SFO 2025-09", []),
+])
+def test_valid_reference_route_returns_its_available_monthly_sample(query, expected_ids):
+    result = search_airport_route_reference(query)
+    assert result["ok"] and result["error"] is None
+    assert [item["id"] for item in result["evidence"]] == expected_ids
+
+
+@pytest.mark.parametrize("primary_first", [True, False])
+def test_duplicate_monthly_sample_cites_only_the_returned_primary_id(primary_first):
+    primary = "bts:JFK-SFO:month:09"
+    duplicate = "ref:bts:JFK-SFO-2025-09"
+    older = "ref:bts:JFK-SFO-2022-12"
+    calls = [("get_route_ontime_history", {"origin_airport": "JFK"}),
+             ("search_airport_route_reference", {"query": "JFK to SFO 2025-09"})]
+    if not primary_first:
+        calls.reverse()
+    calls.append(("search_airport_route_reference", {"query": "JFK to SFO 2022-12"}))
+    claim = Claim("In September 2025, the JFK-SFO historical sample covered 579 flights.",
+                  [duplicate, primary], "high")
+    other = Claim("The JFK-SFO reference also has a December 2022 sample.", [older], "high")
+    expected = asdict(AgentResult("flight_airport", [Claim(claim.text, [primary], "high"), other]))
+    visible, _ = run_case(calls, [claim, other], expected_reply={**expected, "unavailable": []})
+    assert set(visible) == {primary, duplicate, older}
 
 
 def test_agent_cites_airport_and_route_references_and_reports_missing_sample():
