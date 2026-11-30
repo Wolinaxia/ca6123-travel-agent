@@ -54,15 +54,39 @@ def _airport_result(provider: Callable[[str], dict], source: str, airport: str, 
     return result
 
 
-def _include_coverage_gaps(callback_context: CallbackContext) -> None:
-    """Merge tool-detected gaps into the guarded output before downstream agents read it."""
+def _duplicate_bts_citations(store: dict) -> dict[str, str]:
+    """Map a returned reference ID to its primary ID only for the same recorded sample."""
+    duplicates = {}
+    for eid, record in store.items():
+        if not eid.startswith("bts:") or not record.get("tool_ok"):
+            continue
+        evidence = record["evidence"]
+        data = evidence["data"]
+        ref_id = f"ref:bts:{evidence['subject']}-{data.get('basis')}"
+        reference = store.get(ref_id)
+        if reference and reference.get("tool_ok"):
+            ref_data = reference["evidence"]["data"]
+            if all(data.get(k) == ref_data.get(k) for k in
+                   ("origin", "destination", "basis", "flights", "dep_del15", "arr_del15", "cancel_rate")):
+                duplicates[ref_id] = eid
+    return duplicates
+
+
+def _finalize_result(callback_context: CallbackContext) -> None:
+    """Preserve tool gaps and cite the primary ID for a duplicated BTS sample."""
     state = callback_context.state
     gaps = [state[key] for key in state if key.startswith(_GAP_PREFIX) and state[key]]
-    if not gaps:
+    duplicates = _duplicate_bts_citations(state.get("evidence_store", {}))
+    if not gaps and not duplicates:
         return
     result = parse_agent_result(state.get("result_flight_airport"), "flight_airport")
+    if not gaps and not any(eid in duplicates for claim in result["claims"] for eid in claim["evidence_ids"]):
+        return
     for claim in result["claims"]:
         claim.pop("agent")  # M2 adds this grouping field when it reads the Claim contract.
+        ids = claim["evidence_ids"]
+        if any(eid in duplicates for eid in ids):
+            claim["evidence_ids"] = list(dict.fromkeys(duplicates.get(eid, eid) for eid in ids))
     gaps.extend(result.get("unavailable", []))
     if "error" in result:
         gaps.append(result["error"])  # Keep the parser diagnostic visible with the tool gaps.
@@ -92,9 +116,11 @@ def _instruction(ctx: ReadonlyContext) -> str:
         "record and each directional route's own BTS record. Distinguish annual from monthly "
         "samples. Report any missing BTS route and month explicitly under unavailable; "
         "do not assign it a zero rate, assume no flights or rank it using another route's data. "
-        "Use search_airport_route_reference on demand for airport identity, time zones, or a "
-        "dated route reference. Search each direction separately (for example, JFK to SFO "
-        "2025-09). Cite the returned reference ID and identify the dataset; include the sample "
+        "Use get_route_ontime_history first for routine itinerary BTS statistics. Use "
+        "search_airport_route_reference for airport profiles and for a specific YYYY-MM "
+        "sample the primary tool does not cover. If both return the same directional "
+        "year-month sample, cite only the existing bts: ID. For a reference-only sample "
+        "cite its ref:bts: ID. Identify the dataset; include the sample "
         "month and size for BTS. If nothing matches, disclose the reference gap. Reference "
         "and historical records cannot establish current delays or the absence of delays. "
         "Return AgentResult JSON with agent=flight_airport, claims, and boolean needs_human. "
@@ -126,7 +152,11 @@ def build_flight_airport_agent(
         return _airport_result(aviation_tool, "aviation_wx", airport, tool_context)
 
     def get_route_ontime_history(origin_airport: str, tool_context: ToolContext) -> dict:
-        """Look up BTS history to the trip destination for the planned departure month."""
+        """Primary tool for routine BTS history to the trip destination in the departure month.
+
+        Cite its bts: ID if reference search also returned the same sample. Use reference
+        search for airport profiles or a requested YYYY-MM outside the returned basis.
+        """
         origin = origin_airport.strip().upper()
         goal = _departure_goal(tool_context.state["trip_goal"], origin)
         if goal is None:
@@ -142,6 +172,6 @@ def build_flight_airport_agent(
         tools=[get_airport_delays, get_aviation_weather, get_route_ontime_history,
                search_airport_route_reference],
         output_key="result_flight_airport",
-        after_agent_callback=_include_coverage_gaps,
+        after_agent_callback=_finalize_result,
         **guarded_callbacks(),
     )
