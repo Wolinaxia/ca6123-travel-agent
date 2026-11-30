@@ -15,6 +15,11 @@ def _load() -> list[dict[str, str]]:
         return list(csv.DictReader(handle))
 
 
+def all_airports() -> list[dict[str, str]]:
+    """Read the bundled airport profiles for keyword searches."""
+    return _load()
+
+
 def _distance_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     radians = math.pi / 180
     x = (lon2 - lon1) * radians * math.cos((lat1 + lat2) * radians / 2)

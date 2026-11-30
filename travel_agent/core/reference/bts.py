@@ -15,6 +15,15 @@ def _load(name: str) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
 
 
+def monthly_route_samples(origin: str, destination: str) -> dict[str, dict[str, Any]]:
+    """Return recorded YYYY-MM samples for one direction, including older vintages."""
+    records = _load("bts_routes.json")
+    if not records:
+        raise ValueError("The local BTS route table is unavailable.")
+    prefix = f"{origin.upper()}-{destination.upper()}-"
+    return {key[len(prefix):]: row for key, row in records.items() if key.startswith(prefix)}
+
+
 def route_base_rate(origin: str, dest: str, month: int | str) -> dict[str, Any] | None:
     records = _load("bts_routes.json")
     prefix = f"{origin}-{dest}-"
