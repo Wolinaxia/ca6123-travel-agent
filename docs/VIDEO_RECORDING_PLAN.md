@@ -27,7 +27,7 @@ The brief (Section 4) requires **one video of at most 12 minutes**. Anything pas
 
 **File name:** `<#>_<role>_<name>.mp4`, e.g. `02_M2_Cai.mp4`.
 
-**Upload to:** the shared folder link posted in the group chat.
+**Upload to:** post your segment in the group chat **as a Document** (📎 → Document), not as a video, so WhatsApp does not compress it.
 
 **Deadline for segments: Thu 3 Dec, 18:00 SGT.** Final submission is Fri 4 Dec at 12:00 noon, and M1 needs the evening to join the clips, check the length, and upload to YouTube.
 
